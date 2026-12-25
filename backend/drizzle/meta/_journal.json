@@ -8,6 +8,13 @@
       "when": 1798122613027,
       "tag": "0000_blue_gorilla_man",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798125178634,
+      "tag": "0001_military_sharon_carter",
+      "breakpoints": true
     }
   ]
 }

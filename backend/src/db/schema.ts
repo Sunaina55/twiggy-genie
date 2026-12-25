@@ -1,9 +1,12 @@
 import {
-    pgTable,
-    text,
-    integer,
-    boolean,
-    doublePrecision
+  pgTable,
+  text,
+  integer,
+  boolean,
+  doublePrecision,
+  uuid,
+  timestamp,
+  pgEnum
 } from "drizzle-orm/pg-core";
 
 export const restaurants = pgTable("restaurants", {
@@ -32,3 +35,27 @@ export const dishes = pgTable("dishes", {
     prepMinutes: integer("prep_minutes").notNull(),
     rating: doublePrecision("rating").notNull(),
 })
+
+export const dietEnum = pgEnum("diet_type", [
+  "veg",
+  "jain",
+  "eggetarian",
+  "nonveg"
+]);
+
+export const users = pgTable("users", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash"),
+  city: text("city").notNull(),
+  address: text("address"),
+  lat: doublePrecision("lat"),
+  lng: doublePrecision("lng"),
+  diet: dietEnum("diet").notNull(),
+  allergens: text("allergens").array().notNull().default([]),
+  budget: integer("budget").notNull().default(500),
+  createdAt: timestamp("created_at", {
+    withTimezone: true
+  }).defaultNow().notNull(),
+});
