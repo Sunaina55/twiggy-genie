@@ -45,3 +45,17 @@ export async function requireAuth(
   req.user = user;
   next();
 }
+
+export async function optionalAuth(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const header = req.headers.authorization;
+  if (!header) {
+    next();
+    return;
+  }
+
+  return requireAuth(req, res, next);
+}
