@@ -10,6 +10,7 @@ import evalRouter from "./routes/eval.js";
 import restaurantsRouter from "./routes/restaurants.js";
 import cartRouter from "./routes/cart.js";
 import ordersRouter from "./routes/orders.js";
+import mcpRouter from "./routes/mcp.js";
 import { AppError } from "./services/errors.js";
 
 const app = express();
@@ -28,6 +29,7 @@ app.use("/api/eval", evalRouter);
 app.use("/api/restaurants", restaurantsRouter);
 app.use("/api/cart", cartRouter);
 app.use("/api/orders", ordersRouter);
+app.use("/mcp", mcpRouter);
 
 app.use((_req, res) => {
   res.status(404).json({ error: "Route not found" });
