@@ -162,6 +162,7 @@ export const orderConfirmations = pgTable("order_confirmations", {
   deliveryLng: doublePrecision("delivery_lng"),
   cartUpdatedAt: timestamp("cart_updated_at", { withTimezone: true }).notNull(),
   budgetExceeded: boolean("budget_exceeded").notNull().default(false),
+  explicitMaxTotal: integer("explicit_max_total"),
   overBudgetConfirmed: boolean("over_budget_confirmed").notNull().default(false),
   requiresExtraConfirmation: boolean("requires_extra_confirmation")
     .notNull()

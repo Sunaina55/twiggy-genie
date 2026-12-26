@@ -85,6 +85,12 @@ export const replaceCartSchema = z
   })
   .strict();
 
+export const previewOrderSchema = z
+  .object({
+    maxTotal: z.number().int().min(1).max(100000).optional(),
+  })
+  .strict();
+
 export const confirmOrderSchema = z
   .object({
     confirmationId: z.uuid("Valid confirmationId is required"),
@@ -96,6 +102,10 @@ export const confirmOrderSchema = z
 export const placeOrderSchema = z
   .object({
     confirmationId: z.uuid("Valid confirmationId is required"),
+    confirmed: z.boolean().optional(),
+    confirmExtra: z.boolean().optional(),
+    confirmOverBudget: z.boolean().optional(),
+    maxTotal: z.number().int().min(1).max(100000).optional(),
   })
   .strict();
 

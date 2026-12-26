@@ -1,0 +1,1 @@
+ALTER TABLE "order_confirmations" ADD COLUMN "explicit_max_total" integer;

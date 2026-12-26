@@ -16,6 +16,7 @@ import {
   confirmOrderSchema,
   listOrdersQuerySchema,
   placeOrderSchema,
+  previewOrderSchema,
 } from "../validation/commerce.js";
 
 const router = Router();
@@ -23,7 +24,17 @@ const router = Router();
 router.use(requireAuth);
 
 router.post("/preview", async (req, res) => {
-  const preview = await createOrderPreview(req.user!);
+  const parsed = previewOrderSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({
+      error: "Validation failed",
+      code: "VALIDATION_ERROR",
+      details: formatZodError(parsed.error),
+    });
+    return;
+  }
+
+  const preview = await createOrderPreview(req.user!, parsed.data);
   res.status(201).json(preview);
 });
 
