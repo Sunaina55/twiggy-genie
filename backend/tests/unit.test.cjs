@@ -30,6 +30,18 @@ const {
   addToCartSchema,
 } = require(path.join(distDir, "validation", "commerce.js"));
 
+const {
+  isExplicitAffirmativeMessage,
+  isExplicitRejectionMessage,
+  extractExplicitMaxTotal,
+} = require(path.join(distDir, "services", "genieApproval.js"));
+
+const {
+  getOrCreateChatSession,
+  getChatSessionSnapshot,
+  resetChatSession,
+} = require(path.join(distDir, "services", "chatStore.js"));
+
 describe("eta service", () => {
   it("computes Haversine distance and ETA accurately", () => {
     const loc = resolveDeliveryLocation({
@@ -204,5 +216,37 @@ describe("commerce validation schemas", () => {
       addToCartSchema.safeParse({ dishId: "D0001", quantity: 1, price: 1 }).success,
       false
     );
+  });
+});
+
+describe("genie approval and budget parsing", () => {
+  it("accepts clear English/Hinglish confirmations and rejects ambiguous/negated text", () => {
+    assert.equal(isExplicitAffirmativeMessage("yes"), true);
+    assert.equal(isExplicitAffirmativeMessage("Yes, confirm and place the order"), false);
+    assert.equal(isExplicitAffirmativeMessage("Yes, place the order"), true);
+    assert.equal(isExplicitAffirmativeMessage("Haan kar do"), false);
+    assert.equal(isExplicitAffirmativeMessage("haan ji"), true);
+    assert.equal(isExplicitAffirmativeMessage("kar do"), true);
+    assert.equal(isExplicitAffirmativeMessage("No, cancel it"), false);
+    assert.equal(isExplicitAffirmativeMessage("make it two"), false);
+    assert.equal(isExplicitAffirmativeMessage("yes?"), false);
+    assert.equal(isExplicitRejectionMessage("nahi"), true);
+    assert.equal(isExplicitRejectionMessage("cancel"), true);
+  });
+
+  it("extracts explicit INR spending caps while ignoring delivery times", () => {
+    assert.equal(extractExplicitMaxTotal("spicy veg under 300 rupees"), 300);
+    assert.equal(extractExplicitMaxTotal("no peanuts and delivery within 30 minutes"), null);
+    assert.equal(extractExplicitMaxTotal("under ₹450 within 30 min"), 450);
+    assert.equal(extractExplicitMaxTotal("300 ke andar veg khana"), 300);
+    assert.equal(extractExplicitMaxTotal("budget is 500"), 500);
+  });
+
+  it("isolates chat sessions strictly by userId", () => {
+    const s1 = getOrCreateChatSession("user-test-1");
+    s1.activeMaxTotal = 300;
+    assert.equal(getChatSessionSnapshot("user-test-1").activeMaxTotal, 300);
+    assert.equal(getChatSessionSnapshot("user-test-2").activeMaxTotal, null);
+    resetChatSession("user-test-1");
   });
 });

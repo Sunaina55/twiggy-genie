@@ -6,6 +6,7 @@ declare global {
   namespace Express {
     interface Request {
       user?: PublicUser;
+      authToken?: string;
     }
   }
 }
@@ -43,6 +44,7 @@ export async function requireAuth(
   }
 
   req.user = user;
+  req.authToken = parts[1];
   next();
 }
 

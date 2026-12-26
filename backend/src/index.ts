@@ -1,4 +1,5 @@
 import "dotenv/config";
+import cors from "cors";
 import express, {
   type NextFunction,
   type Request,
@@ -11,12 +12,32 @@ import restaurantsRouter from "./routes/restaurants.js";
 import cartRouter from "./routes/cart.js";
 import ordersRouter from "./routes/orders.js";
 import mcpRouter from "./routes/mcp.js";
+import chatRouter from "./routes/chat.js";
 import { AppError } from "./services/errors.js";
 
 const app = express();
 const PORT = Number(process.env.PORT) || 4000;
 
+const allowedOrigins = (process.env.FRONTEND_ORIGIN || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 app.disable("x-powered-by");
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(new AppError(403, "CORS_FORBIDDEN", "Origin is not allowed by CORS"));
+    },
+    credentials: true,
+    allowedHeaders: ["Content-Type", "Authorization"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  })
+);
 app.use(express.json({ limit: "64kb" }));
 
 app.get("/health", (_req, res) => {
@@ -29,6 +50,7 @@ app.use("/api/eval", evalRouter);
 app.use("/api/restaurants", restaurantsRouter);
 app.use("/api/cart", cartRouter);
 app.use("/api/orders", ordersRouter);
+app.use("/api/chat", chatRouter);
 app.use("/mcp", mcpRouter);
 
 app.use((_req, res) => {
