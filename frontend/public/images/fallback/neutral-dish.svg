@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480" fill="none">
+  <rect width="640" height="480" fill="#FBF1E4"/>
+  <circle cx="320" cy="228" r="78" fill="#FFF9F2" stroke="#E6DACB" stroke-width="4"/>
+  <circle cx="320" cy="228" r="56" stroke="#EFE4D6" stroke-width="2" stroke-dasharray="6 6"/>
+  <path d="M294 210v38M286 210v16a8 8 0 0016 0v-16M338 210c8 0 12 8 12 18s-4 14-12 14v24" stroke="#C7B6A2" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="320" y="346" text-anchor="middle" font-family="Inter, system-ui, sans-serif" font-size="16" font-weight="500" fill="#8C7E70">Dish image unavailable</text>
+</svg>
