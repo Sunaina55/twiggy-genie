@@ -80,6 +80,100 @@ export const searchRestaurantsInputSchema = z.object({
   offset: z.number().int().min(0).optional(),
 });
 
+export const rankedDishRecommendationSchema = z.object({
+  id: z.string(),
+  restaurantId: z.string(),
+  restaurantName: z.string(),
+  cuisine: z.string(),
+  isOpen: z.boolean(),
+  name: z.string(),
+  vegType: z.string(),
+  jainFriendly: z.boolean(),
+  spiceLevel: z.number().int(),
+  allergens: z.array(z.string()),
+  price: z.number().int(),
+  prepMinutes: z.number().int(),
+  rating: z.number(),
+  etaMinutes: z.number().int().nullable(),
+  travelMinutes: z.number().int().nullable(),
+  distanceKm: z.number().nullable(),
+  relevanceScore: z.number(),
+  matchReason: z.string().nullable(),
+  familyOptionCount: z.number().int().optional(),
+  dietaryCheck: dietaryCheckSchema,
+});
+
+export const mismatchDiagnosticsSchema = z.object({
+  candidateDishesMatchingQuery: z.number().int(),
+  excludedByClosedRestaurant: z.number().int(),
+  excludedByDiet: z.number().int(),
+  excludedByAllergens: z.array(
+    z.object({
+      allergen: z.string(),
+      count: z.number().int(),
+    })
+  ),
+  excludedByPrice: z.object({
+    count: z.number().int(),
+    cheapestEligibleBeforePrice: z.number().nullable(),
+  }),
+  excludedByEta: z.object({
+    count: z.number().int(),
+    fastestEligibleBeforeEta: z.number().nullable(),
+  }),
+  excludedBySpice: z.number().int(),
+  knownEmptyCategory: z.string().nullable(),
+  reasonSummary: z.string(),
+});
+
+export const budgetFallbackOptionSchema =
+  rankedDishRecommendationSchema.extend({
+    priceOverBudget: z.number().int(),
+    requestedBudget: z.number().int(),
+  });
+
+export const budgetFallbackSchema = z.object({
+  triggered: z.boolean(),
+  requestedBudget: z.number().int(),
+  preservedCuisine: z.string().nullable(),
+  preservedQuery: z.string().nullable(),
+  cheapestPrice: z.number().int(),
+  priceDifference: z.number().int(),
+  options: z.array(budgetFallbackOptionSchema),
+  message: z.string(),
+});
+
+export const dishFamilyOptionSchema = z.object({
+  id: z.string(),
+  restaurantId: z.string(),
+  restaurantName: z.string(),
+  cuisine: z.string(),
+  name: z.string(),
+  variant: z.string().nullable(),
+  price: z.number().int(),
+  rating: z.number(),
+  etaMinutes: z.number().int().nullable(),
+  prepMinutes: z.number().int(),
+  vegType: z.string(),
+  jainFriendly: z.boolean(),
+  spiceLevel: z.number().int(),
+  allergens: z.array(z.string()),
+  dietaryCheck: dietaryCheckSchema,
+});
+
+export const dishFamilyGroupSchema = z.object({
+  familyKey: z.string(),
+  familyName: z.string(),
+  cuisine: z.string(),
+  vegType: z.string(),
+  jainFriendly: z.boolean(),
+  spiceLevel: z.number().int(),
+  totalOptions: z.number().int(),
+  minPrice: z.number().int(),
+  maxPrice: z.number().int(),
+  options: z.array(dishFamilyOptionSchema),
+});
+
 export const searchRestaurantsOutputSchema = z.object({
   total: z.number().int(),
   limit: z.number().int(),
@@ -95,6 +189,10 @@ export const searchRestaurantsOutputSchema = z.object({
     openOnly: z.boolean(),
   }),
   deliveryLocation: deliveryLocationSchema,
+  recommendedDishes: z.array(rankedDishRecommendationSchema).optional(),
+  dishFamilies: z.array(dishFamilyGroupSchema).optional(),
+  budgetFallback: budgetFallbackSchema.nullable().optional(),
+  mismatchDiagnostics: mismatchDiagnosticsSchema.nullable().optional(),
   restaurants: z.array(restaurantSummaryItemSchema),
 });
 
@@ -108,6 +206,23 @@ export const getMenuInputSchema = z.object({
   maxEta: z.number().int().min(1).max(300).optional(),
   q: z.string().trim().min(1).max(120).optional(),
   suitableOnly: z.boolean().optional(),
+});
+
+export const dishSchema = z.object({
+  id: z.string(),
+  restaurantId: z.string(),
+  name: z.string(),
+  vegType: z.string(),
+  jainFriendly: z.boolean(),
+  spiceLevel: z.number().int(),
+  allergens: z.array(z.string()),
+  price: z.number().int(),
+  prepMinutes: z.number().int(),
+  rating: z.number(),
+  etaMinutes: z.number().int().nullable(),
+  travelMinutes: z.number().int().nullable(),
+  distanceKm: z.number().nullable(),
+  dietaryCheck: dietaryCheckSchema,
 });
 
 export const getMenuOutputSchema = z.object({
@@ -132,25 +247,20 @@ export const getMenuOutputSchema = z.object({
     isEstimatedLocation: z.boolean(),
     locationNote: z.string().nullable(),
   }),
+  appliedFilters: z.object({
+    diet: dietSchema.nullable(),
+    excludedAllergens: z.array(z.string()),
+    maxPrice: z.number().nullable(),
+    minSpice: z.number().nullable(),
+    maxSpice: z.number().nullable(),
+    maxEta: z.number().nullable(),
+    suitableOnly: z.boolean(),
+  }),
+  eligibleCount: z.number().int(),
+  incompatibleCount: z.number().int(),
+  recommendedDishes: z.array(dishSchema),
   dishCount: z.number().int(),
-  dishes: z.array(
-    z.object({
-      id: z.string(),
-      restaurantId: z.string(),
-      name: z.string(),
-      vegType: z.string(),
-      jainFriendly: z.boolean(),
-      spiceLevel: z.number().int(),
-      allergens: z.array(z.string()),
-      price: z.number().int(),
-      prepMinutes: z.number().int(),
-      rating: z.number(),
-      etaMinutes: z.number().int().nullable(),
-      travelMinutes: z.number().int().nullable(),
-      distanceKm: z.number().nullable(),
-      dietaryCheck: dietaryCheckSchema,
-    })
-  ),
+  dishes: z.array(dishSchema),
 });
 
 export const addToCartInputSchema = z.object({

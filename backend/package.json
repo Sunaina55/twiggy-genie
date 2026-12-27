@@ -11,7 +11,12 @@
     "test:integration": "node tests/commerce.integration.test.cjs",
     "test:mcp": "node tests/mcp.integration.test.cjs",
     "test:genie": "node tests/genie.integration.test.cjs",
-    "test": "npm run test:unit && npm run test:integration && npm run test:mcp && npm run test:genie"
+    "test:safety": "node tests/recommendation.safety.test.cjs",
+    "test:intelligence": "node tests/intelligence.integration.test.cjs",
+    "test:fallback": "node tests/fallback.regression.test.cjs",
+    "test:journey": "node tests/journey.integration.test.cjs",
+    "test:grouping": "node tests/empty_and_grouping.test.cjs",
+    "test": "npm run test:unit && npm run test:integration && npm run test:mcp && npm run test:genie && npm run test:safety && npm run test:intelligence && npm run test:fallback && npm run test:journey && npm run test:grouping"
   },
   "keywords": [],
   "author": "",

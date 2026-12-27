@@ -31,6 +31,10 @@ import {
   getNextStageInfo,
   getStageScheduleSeconds,
 } from "./orderProgression.js";
+import {
+  expandQueryTerms,
+  scoreDishRelevance,
+} from "./foodTaxonomy.js";
 
 export { ORDER_PIPELINE };
 
@@ -48,6 +52,62 @@ export const CANCELLABLE_STATUSES = [
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function normalizeDishFamily(name: string): string {
+  return name
+    .replace(/\s*\((?:regular|special|combo|large|small|half|full|mini)\)\s*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+export function extractDishFamilyAndVariant(name: string): {
+  familyName: string;
+  variant: string | null;
+} {
+  const match = name.match(/\s*\((regular|special|combo|large|small|half|full|mini)\)\s*$/i);
+  if (match) {
+    return {
+      familyName: name.slice(0, match.index).replace(/\s+/g, " ").trim(),
+      variant: match[1].charAt(0).toUpperCase() + match[1].slice(1).toLowerCase(),
+    };
+  }
+  return {
+    familyName: name.replace(/\s+/g, " ").trim(),
+    variant: null,
+  };
+}
+
+export type DishFamilyOption = {
+  id: string;
+  restaurantId: string;
+  restaurantName: string;
+  cuisine: string;
+  name: string;
+  variant: string | null;
+  price: number;
+  rating: number;
+  etaMinutes: number | null;
+  prepMinutes: number;
+  vegType: string;
+  jainFriendly: boolean;
+  spiceLevel: number;
+  allergens: string[];
+  dietaryCheck: ReturnType<typeof checkDishSuitability>;
+};
+
+export type DishFamilyGroup = {
+  familyKey: string;
+  familyName: string;
+  cuisine: string;
+  vegType: string;
+  jainFriendly: boolean;
+  spiceLevel: number;
+  totalOptions: number;
+  minPrice: number;
+  maxPrice: number;
+  options: DishFamilyOption[];
+};
 
 const DIET_STRICTNESS: Record<DietType, number> = {
   nonveg: 0,
@@ -113,6 +173,53 @@ export type MenuFilters = {
   suitableOnly?: boolean;
 };
 
+export type BudgetFallbackOption = {
+  id: string;
+  restaurantId: string;
+  restaurantName: string;
+  cuisine: string;
+  isOpen: boolean;
+  name: string;
+  vegType: string;
+  jainFriendly: boolean;
+  spiceLevel: number;
+  allergens: string[];
+  price: number;
+  priceOverBudget: number;
+  requestedBudget: number;
+  prepMinutes: number;
+  rating: number;
+  etaMinutes: number | null;
+  travelMinutes: number | null;
+  distanceKm: number | null;
+  relevanceScore: number;
+  matchReason: string | null;
+  dietaryCheck: ReturnType<typeof checkDishSuitability>;
+};
+
+export type BudgetFallback = {
+  triggered: boolean;
+  requestedBudget: number;
+  preservedCuisine: string | null;
+  preservedQuery: string | null;
+  cheapestPrice: number;
+  priceDifference: number;
+  options: BudgetFallbackOption[];
+  message: string;
+};
+
+export type MismatchDiagnostics = {
+  candidateDishesMatchingQuery: number;
+  excludedByClosedRestaurant: number;
+  excludedByDiet: number;
+  excludedByAllergens: Array<{ allergen: string; count: number }>;
+  excludedByPrice: { count: number; cheapestEligibleBeforePrice: number | null };
+  excludedByEta: { count: number; fastestEligibleBeforeEta: number | null };
+  excludedBySpice: number;
+  knownEmptyCategory: string | null;
+  reasonSummary: string;
+};
+
 export async function searchRestaurants(
   filters: RestaurantSearchFilters,
   user?: PublicUser
@@ -131,11 +238,15 @@ export async function searchRestaurants(
   });
 
   const restaurantRows = await db.select().from(restaurants);
-  const searchTerm = filters.q?.toLowerCase();
+  const searchTerm = filters.q?.trim() ?? "";
   const cityLower = effectiveCity?.toLowerCase();
   const cuisineLower = filters.cuisine?.toLowerCase();
+  const expanded = searchTerm ? expandQueryTerms(searchTerm) : null;
+  const knownEmptyCat =
+    expanded?.categories.find((c) => c.knownEmpty)?.id ?? null;
 
-  const candidateRestaurants = restaurantRows.filter((r) => {
+  // Restaurants matching city/cuisine/rating/priceBand (keeping closed ones for diagnostics!)
+  const cityScopedRestaurants = restaurantRows.filter((r) => {
     if (cityLower && r.city.toLowerCase() !== cityLower) return false;
     if (cuisineLower && !r.cuisine.toLowerCase().includes(cuisineLower)) {
       return false;
@@ -152,45 +263,148 @@ export async function searchRestaurants(
     ) {
       return false;
     }
-    if (filters.openOnly && !r.isOpen) return false;
     return true;
   });
 
-  if (candidateRestaurants.length === 0) {
+  const candidateRestaurants = filters.openOnly
+    ? cityScopedRestaurants.filter((r) => r.isOpen)
+    : cityScopedRestaurants;
+
+  const emptyBase = {
+    total: 0,
+    limit: filters.limit ?? 20,
+    offset: filters.offset ?? 0,
+    appliedFilters: {
+      city: effectiveCity ?? null,
+      diet: effectiveDiet ?? null,
+      excludedAllergens: effectiveAllergens,
+      maxPrice: filters.maxPrice ?? null,
+      minSpice: filters.minSpice ?? null,
+      maxSpice: filters.maxSpice ?? null,
+      maxEta: filters.maxEta ?? null,
+      openOnly: filters.openOnly ?? false,
+    },
+    deliveryLocation: {
+      source: location.source,
+      isEstimated: location.isEstimated,
+      note: location.note,
+    },
+    restaurants: [] as Array<Record<string, unknown>>,
+    recommendedDishes: [] as Array<Record<string, unknown>>,
+    dishFamilies: [] as DishFamilyGroup[],
+    budgetFallback: null as BudgetFallback | null,
+  };
+
+  if (knownEmptyCat) {
     return {
-      total: 0,
-      limit: filters.limit ?? 20,
-      offset: filters.offset ?? 0,
-      appliedFilters: {
-        city: effectiveCity ?? null,
-        diet: effectiveDiet ?? null,
-        excludedAllergens: effectiveAllergens,
-        maxPrice: filters.maxPrice ?? null,
-        minSpice: filters.minSpice ?? null,
-        maxSpice: filters.maxSpice ?? null,
-        maxEta: filters.maxEta ?? null,
-        openOnly: filters.openOnly ?? false,
-      },
-      deliveryLocation: {
-        source: location.source,
-        isEstimated: location.isEstimated,
-        note: location.note,
-      },
-      restaurants: [],
+      ...emptyBase,
+      mismatchDiagnostics: {
+        candidateDishesMatchingQuery: 0,
+        excludedByClosedRestaurant: 0,
+        excludedByDiet: 0,
+        excludedByAllergens: [],
+        excludedByPrice: { count: 0, cheapestEligibleBeforePrice: null },
+        excludedByEta: { count: 0, fastestEligibleBeforeEta: null },
+        excludedBySpice: 0,
+        knownEmptyCategory: knownEmptyCat,
+        reasonSummary: `No ${knownEmptyCat} items exist in the menu dataset.`,
+      } satisfies MismatchDiagnostics,
     };
   }
 
-  const candidateIds = candidateRestaurants.map((r) => r.id);
+  if (cityScopedRestaurants.length === 0) {
+    return {
+      ...emptyBase,
+      mismatchDiagnostics: {
+        candidateDishesMatchingQuery: 0,
+        excludedByClosedRestaurant: 0,
+        excludedByDiet: 0,
+        excludedByAllergens: [],
+        excludedByPrice: { count: 0, cheapestEligibleBeforePrice: null },
+        excludedByEta: { count: 0, fastestEligibleBeforeEta: null },
+        excludedBySpice: 0,
+        knownEmptyCategory: null,
+        reasonSummary: `No restaurants matched the requested city/cuisine/rating filters${effectiveCity ? ` in ${effectiveCity}` : ""}.`,
+      } satisfies MismatchDiagnostics,
+    };
+  }
+
+  const allScopedIds = cityScopedRestaurants.map((r) => r.id);
   const dishRows = await db
     .select()
     .from(dishes)
-    .where(inArray(dishes.restaurantId, candidateIds));
+    .where(inArray(dishes.restaurantId, allScopedIds));
 
   const dishesByRestaurant = new Map<string, (typeof dishRows)[number][]>();
   for (const dish of dishRows) {
     const list = dishesByRestaurant.get(dish.restaurantId) ?? [];
     list.push(dish);
     dishesByRestaurant.set(dish.restaurantId, list);
+  }
+
+  // Diagnostic counters across all scoped restaurants (including closed)
+  let diagCandidates = 0;
+  let diagClosed = 0;
+  let diagDiet = 0;
+  const diagAllergenMap = new Map<string, number>();
+  let diagPrice = 0;
+  let cheapestBeforePrice: number | null = null;
+  let diagEta = 0;
+  let fastestBeforeEta: number | null = null;
+  let diagSpice = 0;
+
+  for (const r of cityScopedRestaurants) {
+    const { travelMinutes } = calculateTravelEstimate(r, location);
+    const rDishes = dishesByRestaurant.get(r.id) ?? [];
+    for (const d of rDishes) {
+      const rel = scoreDishRelevance(d, r, searchTerm);
+      if (searchTerm && !rel.matched) continue;
+      diagCandidates += 1;
+
+      if (filters.openOnly && !r.isOpen) {
+        diagClosed += 1;
+        continue;
+      }
+
+      const check = checkDishSuitability(d, {
+        diet: effectiveDiet,
+        allergens: effectiveAllergens,
+      });
+      if (check.dietViolation) {
+        diagDiet += 1;
+        continue;
+      }
+      if (check.matchedAllergens.length > 0) {
+        for (const a of check.matchedAllergens) {
+          diagAllergenMap.set(a, (diagAllergenMap.get(a) ?? 0) + 1);
+        }
+        continue;
+      }
+
+      const etaMin = travelMinutes === null ? null : d.prepMinutes + travelMinutes;
+
+      if (filters.maxPrice !== undefined && d.price > filters.maxPrice) {
+        diagPrice += 1;
+        continue;
+      }
+
+      if (filters.maxEta !== undefined) {
+        if (etaMin === null || etaMin > filters.maxEta) {
+          diagEta += 1;
+          if (etaMin !== null && (fastestBeforeEta === null || etaMin < fastestBeforeEta)) {
+            fastestBeforeEta = etaMin;
+          }
+          continue;
+        }
+      }
+
+      if (
+        (filters.minSpice !== undefined && d.spiceLevel < filters.minSpice) ||
+        (filters.maxSpice !== undefined && d.spiceLevel > filters.maxSpice)
+      ) {
+        diagSpice += 1;
+      }
+    }
   }
 
   const hasDishFilter = Boolean(
@@ -204,39 +418,84 @@ export async function searchRestaurants(
   );
 
   const enriched = [];
+  const rankedDishes: Array<{
+    id: string;
+    restaurantId: string;
+    restaurantName: string;
+    cuisine: string;
+    isOpen: boolean;
+    name: string;
+    vegType: string;
+    jainFriendly: boolean;
+    spiceLevel: number;
+    allergens: string[];
+    price: number;
+    prepMinutes: number;
+    rating: number;
+    etaMinutes: number | null;
+    travelMinutes: number | null;
+    distanceKm: number | null;
+    relevanceScore: number;
+    matchReason: string | null;
+    dietaryCheck: ReturnType<typeof checkDishSuitability>;
+  }> = [];
 
   for (const r of candidateRestaurants) {
     const { distanceKm, travelMinutes } = calculateTravelEstimate(r, location);
-    const restaurantMatchesQuery =
-      !searchTerm ||
-      r.name.toLowerCase().includes(searchTerm) ||
-      r.cuisine.toLowerCase().includes(searchTerm);
-
     const rDishes = dishesByRestaurant.get(r.id) ?? [];
-    const matchingDishes = rDishes.filter((d) => {
+
+    let bestRelevance = 0;
+    const matchingDishes: typeof rDishes = [];
+
+    for (const d of rDishes) {
       const check = checkDishSuitability(d, {
         diet: effectiveDiet,
         allergens: effectiveAllergens,
       });
-      if (!check.compatible) return false;
+      if (!check.compatible) continue;
       if (filters.maxPrice !== undefined && d.price > filters.maxPrice) {
-        return false;
+        continue;
       }
       if (filters.minSpice !== undefined && d.spiceLevel < filters.minSpice) {
-        return false;
+        continue;
       }
       if (filters.maxSpice !== undefined && d.spiceLevel > filters.maxSpice) {
-        return false;
+        continue;
       }
       if (filters.maxEta !== undefined) {
-        if (travelMinutes === null) return false;
-        if (d.prepMinutes + travelMinutes > filters.maxEta) return false;
+        if (travelMinutes === null) continue;
+        if (d.prepMinutes + travelMinutes > filters.maxEta) continue;
       }
-      if (searchTerm && !restaurantMatchesQuery) {
-        if (!d.name.toLowerCase().includes(searchTerm)) return false;
-      }
-      return true;
-    });
+
+      const rel = scoreDishRelevance(d, r, searchTerm);
+      if (searchTerm && !rel.matched) continue;
+
+      if (rel.score > bestRelevance) bestRelevance = rel.score;
+      matchingDishes.push(d);
+
+      const eta = calculateDeliveryEta(r, d.prepMinutes, location);
+      rankedDishes.push({
+        id: d.id,
+        restaurantId: r.id,
+        restaurantName: r.name,
+        cuisine: r.cuisine,
+        isOpen: r.isOpen,
+        name: d.name,
+        vegType: d.vegType,
+        jainFriendly: d.jainFriendly,
+        spiceLevel: d.spiceLevel,
+        allergens: d.allergens,
+        price: d.price,
+        prepMinutes: d.prepMinutes,
+        rating: d.rating,
+        etaMinutes: eta.etaMinutes,
+        travelMinutes: eta.travelMinutes,
+        distanceKm: eta.distanceKm,
+        relevanceScore: rel.score,
+        matchReason: rel.matchReason,
+        dietaryCheck: check,
+      });
+    }
 
     if (hasDishFilter && matchingDishes.length === 0) {
       continue;
@@ -271,6 +530,7 @@ export async function searchRestaurants(
       matchingDishCount: matchingDishes.length,
       minDishPrice,
       maxDishPrice,
+      bestRelevance,
       delivery: {
         minPrepMinutes: eta.prepMinutes,
         travelMinutes: eta.travelMinutes,
@@ -285,7 +545,12 @@ export async function searchRestaurants(
   }
 
   const sort = filters.sort ?? "rating";
+
+  // Sort restaurants: prioritize relevance when query is present, then chosen sort!
   enriched.sort((a, b) => {
+    if (searchTerm && b.bestRelevance !== a.bestRelevance) {
+      return b.bestRelevance - a.bestRelevance;
+    }
     if (sort === "eta") {
       const ae = a.delivery.etaMinutes ?? Number.POSITIVE_INFINITY;
       const be = b.delivery.etaMinutes ?? Number.POSITIVE_INFINITY;
@@ -303,6 +568,281 @@ export async function searchRestaurants(
     const be = b.delivery.etaMinutes ?? Number.POSITIVE_INFINITY;
     return ae - be;
   });
+
+  // Rank dishes globally: RELEVANCE FIRST, then open status, spice match, requested sort, rating!
+  rankedDishes.sort((a, b) => {
+    if (searchTerm && b.relevanceScore !== a.relevanceScore) {
+      return b.relevanceScore - a.relevanceScore;
+    }
+    if (a.isOpen !== b.isOpen) return a.isOpen ? -1 : 1;
+    if (sort === "price" && a.price !== b.price) return a.price - b.price;
+    if (sort === "eta") {
+      const ae = a.etaMinutes ?? Number.POSITIVE_INFINITY;
+      const be = b.etaMinutes ?? Number.POSITIVE_INFINITY;
+      if (ae !== be) return ae - be;
+    }
+    if (b.rating !== a.rating) return b.rating - a.rating;
+    return a.price - b.price;
+  });
+
+  // STAGE B: Deterministic Budget Fallback.
+  // If Stage A returned zero exact matches and an explicit maxPrice was set,
+  // re-scan the scoped catalog removing ONLY maxPrice while preserving cuisine,
+  // dish query, city, availability, diet, allergens, spice, and ETA constraints.
+  let budgetFallback: BudgetFallback | null = null;
+  if (enriched.length === 0 && filters.maxPrice !== undefined) {
+    const requestedBudget = filters.maxPrice;
+    const stageBCandidates: BudgetFallbackOption[] = [];
+
+    for (const r of candidateRestaurants) {
+      const { travelMinutes } = calculateTravelEstimate(r, location);
+      const rDishes = dishesByRestaurant.get(r.id) ?? [];
+      for (const d of rDishes) {
+        if (d.price <= requestedBudget) continue;
+
+        const check = checkDishSuitability(d, {
+          diet: effectiveDiet,
+          allergens: effectiveAllergens,
+        });
+        if (!check.compatible) continue;
+        if (filters.minSpice !== undefined && d.spiceLevel < filters.minSpice) {
+          continue;
+        }
+        if (filters.maxSpice !== undefined && d.spiceLevel > filters.maxSpice) {
+          continue;
+        }
+        if (filters.maxEta !== undefined) {
+          if (travelMinutes === null) continue;
+          if (d.prepMinutes + travelMinutes > filters.maxEta) continue;
+        }
+
+        const rel = scoreDishRelevance(d, r, searchTerm);
+        if (searchTerm && !rel.matched) continue;
+
+        const eta = calculateDeliveryEta(r, d.prepMinutes, location);
+        stageBCandidates.push({
+          id: d.id,
+          restaurantId: r.id,
+          restaurantName: r.name,
+          cuisine: r.cuisine,
+          isOpen: r.isOpen,
+          name: d.name,
+          vegType: d.vegType,
+          jainFriendly: d.jainFriendly,
+          spiceLevel: d.spiceLevel,
+          allergens: d.allergens,
+          price: d.price,
+          priceOverBudget: d.price - requestedBudget,
+          requestedBudget,
+          prepMinutes: d.prepMinutes,
+          rating: d.rating,
+          etaMinutes: eta.etaMinutes,
+          travelMinutes: eta.travelMinutes,
+          distanceKm: eta.distanceKm,
+          relevanceScore: rel.score,
+          matchReason: rel.matchReason,
+          dietaryCheck: check,
+        });
+      }
+    }
+
+    // Sort Stage B strictly by: cheapest eligible price first (closest to budget), then relevance DESC, then rating DESC
+    stageBCandidates.sort((a, b) => {
+      if (a.price !== b.price) return a.price - b.price;
+      if (searchTerm && b.relevanceScore !== a.relevanceScore) {
+        return b.relevanceScore - a.relevanceScore;
+      }
+      return b.rating - a.rating;
+    });
+
+    const fallbackKeys = new Set<string>();
+    const options: BudgetFallbackOption[] = [];
+    const fallbackFamilyCount = new Set(
+      stageBCandidates.map((c) => normalizeDishFamily(c.name))
+    ).size;
+    const allowTwoSameFamily = fallbackFamilyCount === 1;
+    const fallbackFamilyPicked = new Map<string, number>();
+    for (const opt of stageBCandidates) {
+      const family = normalizeDishFamily(opt.name);
+      const restKey = `${opt.restaurantId}:${family}`;
+      if (fallbackKeys.has(restKey)) continue;
+      const pickedForFamily = fallbackFamilyPicked.get(family) ?? 0;
+      const maxPerFamily = allowTwoSameFamily ? 2 : 1;
+      if (pickedForFamily >= maxPerFamily) continue;
+      fallbackKeys.add(restKey);
+      fallbackFamilyPicked.set(family, pickedForFamily + 1);
+      options.push(opt);
+      if (options.length >= (allowTwoSameFamily ? 2 : 4)) break;
+    }
+
+    if (options.length > 0) {
+      const cheapest = options[0];
+      cheapestBeforePrice = cheapest.price;
+      const scopeLabel = filters.cuisine
+        ? `${filters.cuisine} food`
+        : searchTerm
+        ? `"${searchTerm}"`
+        : "matching food";
+      budgetFallback = {
+        triggered: true,
+        requestedBudget,
+        preservedCuisine: filters.cuisine ?? null,
+        preservedQuery: searchTerm || null,
+        cheapestPrice: cheapest.price,
+        priceDifference: cheapest.price - requestedBudget,
+        options,
+        message: `I couldn't find ${scopeLabel} within ₹${requestedBudget}. The closest suitable option is ${cheapest.name} from ${cheapest.restaurantName} for ₹${cheapest.price}, which is ₹${cheapest.price - requestedBudget} over your budget. Would you like to increase your budget?`,
+      };
+    }
+  }
+
+  const excludedByAllergens = [...diagAllergenMap.entries()]
+    .map(([allergen, count]) => ({ allergen, count }))
+    .sort((a, b) => b.count - a.count);
+
+  const reasons: string[] = [];
+  if (enriched.length === 0) {
+    if (budgetFallback) {
+      reasons.push(budgetFallback.message);
+    } else if (diagCandidates === 0) {
+      reasons.push(
+        searchTerm
+          ? `No dishes matched "${searchTerm}"${effectiveCity ? ` in ${effectiveCity}` : ""}.`
+          : filters.cuisine
+          ? `No ${filters.cuisine} dishes matched your constraints${effectiveCity ? ` in ${effectiveCity}` : ""}.`
+          : `No dishes matched the requested filters${effectiveCity ? ` in ${effectiveCity}` : ""}.`
+      );
+    } else {
+      if (diagClosed > 0) reasons.push(`${diagClosed} excluded because restaurant is closed`);
+      if (diagDiet > 0) reasons.push(`${diagDiet} excluded by your ${effectiveDiet} diet`);
+      for (const a of excludedByAllergens) {
+        reasons.push(`${a.count} excluded due to ${a.allergen} allergen`);
+      }
+      if (diagPrice > 0) {
+        reasons.push(
+          `${diagPrice} exceeded your max price ₹${filters.maxPrice}${cheapestBeforePrice !== null ? ` (cheapest matching dish is ₹${cheapestBeforePrice})` : ""}`
+        );
+      }
+      if (diagEta > 0) {
+        reasons.push(
+          `${diagEta} exceeded your ETA limit of ${filters.maxEta} min${fastestBeforeEta !== null ? ` (fastest is ${fastestBeforeEta} min)` : ""}`
+        );
+      }
+      if (diagSpice > 0) {
+        reasons.push(`${diagSpice} did not match your spice preference`);
+      }
+    }
+  }
+
+  const mismatchDiagnostics: MismatchDiagnostics | null =
+    enriched.length === 0
+      ? {
+          candidateDishesMatchingQuery: diagCandidates,
+          excludedByClosedRestaurant: diagClosed,
+          excludedByDiet: diagDiet,
+          excludedByAllergens,
+          excludedByPrice: {
+            count: diagPrice,
+            cheapestEligibleBeforePrice: cheapestBeforePrice,
+          },
+          excludedByEta: {
+            count: diagEta,
+            fastestEligibleBeforeEta: fastestBeforeEta,
+          },
+          excludedBySpice: diagSpice,
+          knownEmptyCategory: knownEmptyCat,
+          reasonSummary:
+            reasons.join("; ") ||
+            "No eligible dishes satisfied all requested constraints.",
+        }
+      : null;
+
+  // Group ALL eligible dishes by normalized dish family (e.g. "Pani Puri Regular/Special/Combo"
+  // collapse into ONE compact DishFamilyGroup with all actual restaurant/variant options!).
+  const familyBuckets = new Map<string, typeof rankedDishes>();
+  for (const d of rankedDishes) {
+    const fam = normalizeDishFamily(d.name);
+    const list = familyBuckets.get(fam) ?? [];
+    list.push(d);
+    familyBuckets.set(fam, list);
+  }
+
+  const distinctFamilies = familyBuckets.size;
+  const maxFamilies = 6;
+  const isBroadSearch = !searchTerm && !filters.cuisine;
+
+  const pickedFamilies = new Set<string>();
+  const pickedCuisines = new Set<string>();
+  const recommendedDishes: Array<(typeof rankedDishes)[number] & { familyOptionCount: number }> = [];
+  const dishFamilies: DishFamilyGroup[] = [];
+
+  const pushFamily = (d: (typeof rankedDishes)[number], fam: string) => {
+    const bucket = familyBuckets.get(fam) ?? [d];
+    const { familyName } = extractDishFamilyAndVariant(d.name);
+    const prices = bucket.map((item) => item.price);
+    const seenIds = new Set<string>();
+    const options: DishFamilyOption[] = [];
+    for (const item of bucket) {
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      const { variant } = extractDishFamilyAndVariant(item.name);
+      options.push({
+        id: item.id,
+        restaurantId: item.restaurantId,
+        restaurantName: item.restaurantName,
+        cuisine: item.cuisine,
+        name: item.name,
+        variant,
+        price: item.price,
+        rating: item.rating,
+        etaMinutes: item.etaMinutes,
+        prepMinutes: item.prepMinutes,
+        vegType: item.vegType,
+        jainFriendly: item.jainFriendly,
+        spiceLevel: item.spiceLevel,
+        allergens: item.allergens,
+        dietaryCheck: item.dietaryCheck,
+      });
+      if (options.length >= 12) break;
+    }
+
+    pickedFamilies.add(fam);
+    recommendedDishes.push({ ...d, familyOptionCount: bucket.length });
+    dishFamilies.push({
+      familyKey: fam,
+      familyName,
+      cuisine: d.cuisine,
+      vegType: d.vegType,
+      jainFriendly: d.jainFriendly,
+      spiceLevel: d.spiceLevel,
+      totalOptions: bucket.length,
+      minPrice: Math.min(...prices),
+      maxPrice: Math.max(...prices),
+      options,
+    });
+  };
+
+  // Pass 1: For broad requests ("something suitable under 300"), pick the best dish
+  // from each DISTINCT cuisine + distinct dish family first for genuine variety.
+  if (isBroadSearch && distinctFamilies > 1) {
+    for (const d of rankedDishes) {
+      const fam = normalizeDishFamily(d.name);
+      if (pickedFamilies.has(fam) || pickedCuisines.has(d.cuisine)) continue;
+      pickedCuisines.add(d.cuisine);
+      pushFamily(d, fam);
+      if (dishFamilies.length >= maxFamilies) break;
+    }
+  }
+
+  // Pass 2: Fill remaining slots with distinct dish families (never duplicating a family!).
+  if (dishFamilies.length < maxFamilies) {
+    for (const d of rankedDishes) {
+      const fam = normalizeDishFamily(d.name);
+      if (pickedFamilies.has(fam)) continue;
+      pushFamily(d, fam);
+      if (dishFamilies.length >= maxFamilies) break;
+    }
+  }
 
   const limit = filters.limit ?? 20;
   const offset = filters.offset ?? 0;
@@ -326,7 +866,11 @@ export async function searchRestaurants(
       isEstimated: location.isEstimated,
       note: location.note,
     },
-    restaurants: enriched.slice(offset, offset + limit),
+    recommendedDishes,
+    dishFamilies,
+    budgetFallback,
+    mismatchDiagnostics,
+    restaurants: enriched.slice(offset, offset + limit).map(({ bestRelevance: _rel, ...rest }) => rest),
   };
 }
 
@@ -369,51 +913,66 @@ export async function getRestaurantMenu(
 
   const searchTerm = filters.q?.toLowerCase();
 
-  const mappedDishes = dishRows
-    .map((d) => {
-      const dietaryCheck = checkDishSuitability(d, {
-        diet: effectiveDiet,
-        allergens: effectiveAllergens,
-      });
-      const eta = calculateDeliveryEta(restaurant, d.prepMinutes, location);
-      return {
-        id: d.id,
-        restaurantId: d.restaurantId,
-        name: d.name,
-        vegType: d.vegType,
-        jainFriendly: d.jainFriendly,
-        spiceLevel: d.spiceLevel,
-        allergens: d.allergens,
-        price: d.price,
-        prepMinutes: d.prepMinutes,
-        rating: d.rating,
-        etaMinutes: eta.etaMinutes,
-        travelMinutes: eta.travelMinutes,
-        distanceKm: eta.distanceKm,
-        dietaryCheck,
-      };
-    })
-    .filter((d) => {
-      if (filters.suitableOnly && !d.dietaryCheck.compatible) return false;
-      if (filters.maxPrice !== undefined && d.price > filters.maxPrice) {
-        return false;
-      }
-      if (filters.minSpice !== undefined && d.spiceLevel < filters.minSpice) {
-        return false;
-      }
-      if (filters.maxSpice !== undefined && d.spiceLevel > filters.maxSpice) {
-        return false;
-      }
-      if (filters.maxEta !== undefined) {
-        if (d.etaMinutes === null || d.etaMinutes > filters.maxEta) {
-          return false;
-        }
-      }
-      if (searchTerm && !d.name.toLowerCase().includes(searchTerm)) {
-        return false;
-      }
-      return true;
+  const allAnnotated = dishRows.map((d) => {
+    const dietaryCheck = checkDishSuitability(d, {
+      diet: effectiveDiet,
+      allergens: effectiveAllergens,
     });
+    const eta = calculateDeliveryEta(restaurant, d.prepMinutes, location);
+    return {
+      id: d.id,
+      restaurantId: d.restaurantId,
+      name: d.name,
+      vegType: d.vegType,
+      jainFriendly: d.jainFriendly,
+      spiceLevel: d.spiceLevel,
+      allergens: d.allergens,
+      price: d.price,
+      prepMinutes: d.prepMinutes,
+      rating: d.rating,
+      etaMinutes: eta.etaMinutes,
+      travelMinutes: eta.travelMinutes,
+      distanceKm: eta.distanceKm,
+      dietaryCheck,
+    };
+  });
+
+  const matchesNonDietaryFilters = (d: (typeof allAnnotated)[number]) => {
+    if (filters.maxPrice !== undefined && d.price > filters.maxPrice) {
+      return false;
+    }
+    if (filters.minSpice !== undefined && d.spiceLevel < filters.minSpice) {
+      return false;
+    }
+    if (filters.maxSpice !== undefined && d.spiceLevel > filters.maxSpice) {
+      return false;
+    }
+    if (filters.maxEta !== undefined) {
+      if (d.etaMinutes === null || d.etaMinutes > filters.maxEta) {
+        return false;
+      }
+    }
+    if (searchTerm && !d.name.toLowerCase().includes(searchTerm)) {
+      return false;
+    }
+    return true;
+  };
+
+  // Personalized eligible recommendations are ALWAYS strictly filtered server-side
+  // and separated from full manual menu browsing data.
+  const eligibleDishes = allAnnotated
+    .filter((d) => d.dietaryCheck.compatible && matchesNonDietaryFilters(d))
+    .sort((a, b) => b.rating - a.rating || a.price - b.price);
+
+  const recommendedDishes = eligibleDishes.slice(0, 6);
+  const incompatibleCount = allAnnotated.filter(
+    (d) => !d.dietaryCheck.compatible
+  ).length;
+
+  const mappedDishes = allAnnotated.filter((d) => {
+    if (filters.suitableOnly && !d.dietaryCheck.compatible) return false;
+    return matchesNonDietaryFilters(d);
+  });
 
   return {
     restaurant: {
@@ -437,6 +996,18 @@ export async function getRestaurantMenu(
       isEstimatedLocation: location.isEstimated,
       locationNote: location.note,
     },
+    appliedFilters: {
+      diet: effectiveDiet ?? null,
+      excludedAllergens: effectiveAllergens,
+      maxPrice: filters.maxPrice ?? null,
+      minSpice: filters.minSpice ?? null,
+      maxSpice: filters.maxSpice ?? null,
+      maxEta: filters.maxEta ?? null,
+      suitableOnly: Boolean(filters.suitableOnly),
+    },
+    eligibleCount: eligibleDishes.length,
+    incompatibleCount,
+    recommendedDishes,
     dishCount: mappedDishes.length,
     dishes: mappedDishes,
   };

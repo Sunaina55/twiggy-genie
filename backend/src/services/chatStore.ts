@@ -27,11 +27,46 @@ export type PendingOrderApproval = {
   initialApprovedTurn: number | null;
 };
 
+export type LastRecommendedDish = {
+  id: string;
+  restaurantId: string;
+  name: string;
+  price: number;
+  spiceLevel: number;
+};
+
+export type PendingBudgetIncrease = {
+  requestedBudget: number;
+  suggestedBudget: number;
+  cuisine: string | null;
+  query: string | null;
+  createdInTurn: number;
+};
+
+export type PendingCuisineFallback = {
+  cuisine: string | null;
+  query: string | null;
+  createdInTurn: number;
+};
+
 export type ChatSession = {
   userId: string;
   messages: ChatMessage[];
   turnCounter: number;
+  // Persistent session allergies (never auto-cleared on topic switch)
+  activeAllergens: string[];
+  // Request-specific constraints (reset on new independent food requests)
   activeMaxTotal: number | null;
+  activeMaxEta: number | null;
+  activeMinSpice: number | null;
+  activeMaxSpice: number | null;
+  activeCuisine: string | null;
+  activeDishQuery: string | null;
+  activeCategory: string | null;
+  activeCity: string | null;
+  lastRecommendedDishes: LastRecommendedDish[];
+  pendingBudgetIncrease: PendingBudgetIncrease | null;
+  pendingCuisineFallback: PendingCuisineFallback | null;
   pendingApproval: PendingOrderApproval | null;
   updatedAt: number;
 };
@@ -59,6 +94,17 @@ export function getOrCreateChatSession(userId: string): ChatSession {
       messages: [],
       turnCounter: 0,
       activeMaxTotal: null,
+      activeMaxEta: null,
+      activeAllergens: [],
+      activeMinSpice: null,
+      activeMaxSpice: null,
+      activeCuisine: null,
+      activeDishQuery: null,
+      activeCategory: null,
+      activeCity: null,
+      lastRecommendedDishes: [],
+      pendingBudgetIncrease: null,
+      pendingCuisineFallback: null,
       pendingApproval: null,
       updatedAt: Date.now(),
     };
@@ -79,6 +125,21 @@ export function appendChatMessage(
   session.updatedAt = Date.now();
 }
 
+export function clearRequestConstraints(session: ChatSession): void {
+  session.activeMaxTotal = null;
+  session.activeMaxEta = null;
+  session.activeMinSpice = null;
+  session.activeMaxSpice = null;
+  session.activeCuisine = null;
+  session.activeDishQuery = null;
+  session.activeCategory = null;
+  session.activeCity = null;
+  session.lastRecommendedDishes = [];
+  session.pendingBudgetIncrease = null;
+  session.pendingCuisineFallback = null;
+  session.updatedAt = Date.now();
+}
+
 export function clearPendingApproval(session: ChatSession): void {
   session.pendingApproval = null;
   session.updatedAt = Date.now();
@@ -95,6 +156,15 @@ export function getChatSessionSnapshot(userId: string) {
       messageCount: 0,
       turnCounter: 0,
       activeMaxTotal: null,
+      activeMaxEta: null,
+      activeAllergens: [] as string[],
+      activeMinSpice: null,
+      activeMaxSpice: null,
+      activeCuisine: null,
+      activeDishQuery: null,
+      activeCategory: null,
+      activeCity: null,
+      pendingBudgetIncrease: null,
       pendingApproval: null,
     };
   }
@@ -111,6 +181,15 @@ export function getChatSessionSnapshot(userId: string) {
     messageCount: session.messages.length,
     turnCounter: session.turnCounter,
     activeMaxTotal: session.activeMaxTotal,
+    activeMaxEta: session.activeMaxEta,
+    activeAllergens: session.activeAllergens,
+    activeMinSpice: session.activeMinSpice,
+    activeMaxSpice: session.activeMaxSpice,
+    activeCuisine: session.activeCuisine,
+    activeDishQuery: session.activeDishQuery,
+    activeCategory: session.activeCategory,
+    activeCity: session.activeCity,
+    pendingBudgetIncrease: session.pendingBudgetIncrease,
     pendingApproval: session.pendingApproval
       ? {
           confirmationId: session.pendingApproval.confirmationId,

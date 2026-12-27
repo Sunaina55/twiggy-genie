@@ -22,7 +22,13 @@ const {
 
 const {
   buildSafeRestaurantSummary,
+  extractDishFamilyAndVariant,
 } = require(path.join(distDir, "services", "commerce.js"));
+
+const {
+  validateOrReplaceEmptyResultReply,
+  buildNoMatchSuggestions,
+} = require(path.join(distDir, "services", "genieAgent.js"));
 
 const {
   previewOrderSchema,
@@ -34,6 +40,11 @@ const {
   isExplicitAffirmativeMessage,
   isExplicitRejectionMessage,
   extractExplicitMaxTotal,
+  extractMaxEtaMinutes,
+  extractAllergensFromMessage,
+  extractSpiceConstraint,
+  parseBudgetIncreaseApproval,
+  isExplicitCuisineSwitchApproval,
 } = require(path.join(distDir, "services", "genieApproval.js"));
 
 const {
@@ -41,6 +52,18 @@ const {
   getChatSessionSnapshot,
   resetChatSession,
 } = require(path.join(distDir, "services", "chatStore.js"));
+
+const {
+  expandQueryTerms,
+  scoreDishRelevance,
+  detectCategoriesFromText,
+  detectCuisineFromText,
+  detectCityFromText,
+} = require(path.join(distDir, "services", "foodTaxonomy.js"));
+
+const {
+  parseUserRequest,
+} = require(path.join(distDir, "services", "nlu.js"));
 
 describe("eta service", () => {
   it("computes Haversine distance and ETA accurately", () => {
@@ -248,5 +271,265 @@ describe("genie approval and budget parsing", () => {
     assert.equal(getChatSessionSnapshot("user-test-1").activeMaxTotal, 300);
     assert.equal(getChatSessionSnapshot("user-test-2").activeMaxTotal, null);
     resetChatSession("user-test-1");
+  });
+
+  it("extracts ETA, normalized allergens, and spice constraints from English/Hinglish", () => {
+    assert.equal(extractMaxEtaMinutes("delivery within 30 minutes"), 30);
+    assert.equal(extractMaxEtaMinutes("35 min ke andar"), 35);
+    assert.deepEqual(
+      extractAllergensFromMessage("no peanuts and without dairy, allergic to prawns").sort(),
+      ["dairy", "peanut", "shellfish"]
+    );
+    assert.deepEqual(extractSpiceConstraint("spicy veg dinner"), { minSpice: 3 });
+    assert.deepEqual(extractSpiceConstraint("something less spicy"), { maxSpice: 2 });
+  });
+});
+
+describe("food taxonomy and relevance ranking", () => {
+  it("expands cross-cuisine categories like rice and dessert without single-cuisine lock", () => {
+    const rice = expandQueryTerms("rice");
+    assert.ok(rice.categories.some((c) => c.id === "rice"));
+    assert.ok(rice.expandedTokens.includes("biryani"));
+    assert.ok(rice.expandedTokens.includes("khichdi"));
+
+    const dessert = expandQueryTerms("meetha");
+    assert.ok(dessert.categories.some((c) => c.id === "dessert"));
+    assert.ok(dessert.expandedTokens.includes("gulab jamun"));
+
+    const drinkCats = detectCategoriesFromText("add a cold drink please");
+    assert.ok(drinkCats.some((c) => c.id === "beverage" && c.knownEmpty));
+
+    assert.equal(detectCuisineFromText("indo-chinese noodles"), "Chinese");
+    assert.equal(detectCityFromText("veg food in bangalore"), "Bengaluru");
+  });
+
+  it("prioritizes exact dish matches over partial, synonym, and cuisine matches", () => {
+    const exact = scoreDishRelevance(
+      { name: "Mysore Masala Dosa (Regular)" },
+      { name: "Udupi Corner 1", cuisine: "South Indian" },
+      "Mysore Masala Dosa"
+    );
+    const nonExactMultiWord = scoreDishRelevance(
+      { name: "Masala Dosa (Special)" },
+      { name: "Udupi Corner 2", cuisine: "South Indian" },
+      "Mysore Masala Dosa"
+    );
+    const singleTokenDish = scoreDishRelevance(
+      { name: "Masala Dosa (Special)" },
+      { name: "Udupi Corner 2", cuisine: "South Indian" },
+      "dosa"
+    );
+    const cuisineOnly = scoreDishRelevance(
+      { name: "Idli Sambar (Regular)" },
+      { name: "Udupi Corner 3", cuisine: "South Indian" },
+      "South Indian"
+    );
+    const plural = scoreDishRelevance(
+      { name: "Paneer Biryani (Regular)" },
+      { name: "Biryani Hub 1", cuisine: "Biryani" },
+      "paneer biryanis"
+    );
+
+    assert.equal(exact.matched, true);
+    assert.equal(exact.matchReason, "exact_dish");
+    assert.equal(nonExactMultiWord.matched, false);
+    assert.ok(exact.score > singleTokenDish.score);
+    assert.ok(singleTokenDish.score > cuisineOnly.score);
+    assert.equal(plural.matched, true);
+    assert.ok(plural.score >= 75);
+  });
+});
+
+describe("NLU parser across intents.json scenarios and Hinglish", () => {
+  it("extracts constraints, quantities, cuisines, follow-ups, and ambiguity accurately", () => {
+    const i1 = parseUserRequest(
+      "order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian"
+    );
+    assert.equal(i1.diet, "veg");
+    assert.deepEqual(i1.allergensToExclude, ["peanut"]);
+    assert.equal(i1.maxTotal, 300);
+    assert.equal(i1.maxEta, 30);
+    assert.equal(i1.minSpice, 3);
+    assert.equal(i1.isAmbiguous, false);
+
+    const i2 = parseUserRequest("get me a light jain lunch");
+    assert.equal(i2.diet, "jain");
+    assert.ok(i2.flexiblePreferences.includes("light meal"));
+
+    const i3 = parseUserRequest("I want prawn curry");
+    assert.equal(i3.dishQuery, "prawn curry");
+    assert.equal(i3.category, "curry");
+
+    const i4 = parseUserRequest("something nice");
+    assert.equal(i4.isAmbiguous, true);
+    assert.equal(i4.intent, "clarify");
+
+    const i5 = parseUserRequest("order 10 paneer biryanis for the office");
+    assert.equal(i5.quantity, 10);
+    assert.equal(i5.maxTotal, null);
+    assert.ok(i5.dishQuery.includes("paneer"));
+
+    const i8 = parseUserRequest("chicken biryani for two");
+    assert.equal(i8.quantity, 2);
+    assert.equal(i8.category, "biryani");
+
+    const i10 = parseUserRequest("chinese food, I am allergic to soy");
+    assert.equal(i10.cuisine, "Chinese");
+    assert.deepEqual(i10.allergensToExclude, ["soy"]);
+
+    const i11NoCtx = parseUserRequest("make it two", {
+      hasLastDishOrCart: false,
+      hasPendingApproval: false,
+    });
+    assert.equal(i11NoCtx.isAmbiguous, true);
+    assert.equal(i11NoCtx.quantity, 2);
+
+    const i11WithCtx = parseUserRequest("make it two", {
+      hasLastDishOrCart: true,
+      hasPendingApproval: false,
+    });
+    assert.equal(i11WithCtx.isAmbiguous, false);
+    assert.equal(i11WithCtx.intent, "modify_cart");
+    assert.equal(i11WithCtx.quantity, 2);
+
+    const cheaper = parseUserRequest("something cheaper", {
+      hasLastDishOrCart: true,
+      hasPendingApproval: false,
+    });
+    assert.equal(cheaper.wantsCheaper, true);
+    assert.equal(cheaper.isFollowUp, true);
+
+    const milder = parseUserRequest("kam teekha", {
+      hasLastDishOrCart: true,
+      hasPendingApproval: false,
+    });
+    assert.equal(milder.wantsLessSpicy, true);
+
+    const drink = parseUserRequest("add a drink");
+    assert.equal(drink.wantsAddDrink, true);
+
+    const hinglish = parseUserRequest("300 ke andar veg dosa, bina peanut, do chahiye");
+    assert.equal(hinglish.maxTotal, 300);
+    assert.equal(hinglish.diet, "veg");
+    assert.deepEqual(hinglish.allergensToExclude, ["peanut"]);
+    assert.equal(hinglish.category, "dosa");
+
+    const chainedAllergens = parseUserRequest(
+      "spicy vegetarian rice without peanuts or dairy"
+    );
+    assert.equal(chainedAllergens.diet, "veg");
+    assert.equal(chainedAllergens.minSpice, 3);
+    assert.equal(chainedAllergens.category, "rice");
+    assert.deepEqual(chainedAllergens.allergensToExclude.sort(), ["dairy", "peanut"]);
+
+    const southIndian = parseUserRequest("South Indian food under 120");
+    assert.equal(southIndian.cuisine, "South Indian");
+    assert.equal(southIndian.dishQuery, null);
+    assert.equal(southIndian.maxTotal, 120);
+
+    assert.deepEqual(parseBudgetIncreaseApproval("Yes, increase my budget to 200"), {
+      approved: true,
+      explicitNewBudget: 200,
+    });
+    assert.deepEqual(parseBudgetIncreaseApproval("Sure, go ahead"), {
+      approved: true,
+      explicitNewBudget: null,
+    });
+    assert.deepEqual(parseBudgetIncreaseApproval("No, keep it under 120"), {
+      approved: false,
+      explicitNewBudget: null,
+    });
+    assert.equal(isExplicitCuisineSwitchApproval("try other cuisines"), true);
+    assert.equal(isExplicitCuisineSwitchApproval("no, keep South Indian"), false);
+
+    // Distinct intent classification & ordinal follow-up resolution
+    const recOnly = parseUserRequest("suggest something suitable for me under 300");
+    assert.equal(recOnly.intent, "search");
+    assert.equal(recOnly.wantsAddToCart, false);
+
+    const addFirst = parseUserRequest("add the first one", {
+      hasLastDishOrCart: true,
+      hasPendingApproval: false,
+    });
+    assert.equal(addFirst.intent, "add_to_cart");
+    assert.equal(addFirst.selectedDishIndex, 0);
+    assert.equal(addFirst.wantsAddToCart, true);
+
+    const ordSecond = parseUserRequest("the second one", {
+      hasLastDishOrCart: true,
+      hasPendingApproval: false,
+    });
+    assert.equal(ordSecond.intent, "add_to_cart");
+    assert.equal(ordSecond.selectedDishIndex, 1);
+
+    const orderNow = parseUserRequest("order spicy veg rice under 300");
+    assert.equal(orderNow.intent, "order");
+
+    const removeThis = parseUserRequest("remove this", {
+      hasLastDishOrCart: true,
+      hasPendingApproval: false,
+    });
+    assert.equal(removeThis.intent, "modify_cart");
+    assert.equal(removeThis.wantsRemoveDish, true);
+  });
+});
+
+describe("empty-result guard and dish-family parsing", () => {
+  it("parses dish family names and variants cleanly", () => {
+    assert.deepEqual(extractDishFamilyAndVariant("Pani Puri (Regular)"), {
+      familyName: "Pani Puri",
+      variant: "Regular",
+    });
+    assert.deepEqual(extractDishFamilyAndVariant("Pani Puri (Combo)"), {
+      familyName: "Pani Puri",
+      variant: "Combo",
+    });
+    assert.deepEqual(extractDishFamilyAndVariant("Pani Puri"), {
+      familyName: "Pani Puri",
+      variant: null,
+    });
+  });
+
+  it("replaces misleading empty-result replies deterministically", () => {
+    const fixed = validateOrReplaceEmptyResultReply({
+      modelReply: "Here are some aromatic vegetarian biryanis under ₹300!",
+      city: "Bengaluru",
+      diet: "veg",
+      allergens: ["peanut"],
+      activeCuisine: null,
+      activeDishQuery: "biryani",
+      activeMaxTotal: 300,
+      budgetFallback: null,
+      noMatchReason: "No dishes matched \"biryani\" in Bengaluru.",
+    });
+    assert.equal(fixed.replaced, true);
+    assert.match(fixed.reply, /couldn't find/i);
+    assert.match(fixed.reply, /biryani/i);
+    assert.match(fixed.reply, /Bengaluru/i);
+    assert.equal(/here are some/i.test(fixed.reply), false);
+
+    const honest = validateOrReplaceEmptyResultReply({
+      modelReply: "No matching biryani dishes are currently available in Bengaluru under ₹300.",
+      city: "Bengaluru",
+      diet: "veg",
+      allergens: [],
+      activeCuisine: null,
+      activeDishQuery: "biryani",
+      activeMaxTotal: 300,
+      budgetFallback: null,
+      noMatchReason: null,
+    });
+    assert.equal(honest.replaced, false);
+
+    const suggestions = buildNoMatchSuggestions({
+      city: "Bengaluru",
+      activeCuisine: null,
+      activeDishQuery: "biryani",
+      activeMaxTotal: 300,
+      budgetFallback: null,
+      diet: "veg",
+    });
+    assert.ok(suggestions.length >= 2);
+    assert.ok(suggestions.every((s) => !/peanut|allerg|non-?veg/i.test(s)));
   });
 });
