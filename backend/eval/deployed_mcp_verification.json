@@ -1,0 +1,61 @@
+{
+  "startedAt": "2026-12-27T14:40:18.264Z",
+  "finishedAt": "2026-12-27T14:40:32.922Z",
+  "frontendUrl": "https://twiggy-genie-three-taupe.vercel.app",
+  "backendUrl": "https://twiggy-genie-backend-tchn.onrender.com",
+  "mcpUrl": "https://twiggy-genie-backend-tchn.onrender.com/mcp",
+  "passed": 10,
+  "total": 10,
+  "results": [
+    {
+      "name": "deployed_health",
+      "status": "PASS",
+      "detail": "https://twiggy-genie-backend-tchn.onrender.com/health -> {\"status\":\"ok\"}"
+    },
+    {
+      "name": "deployed_frontend",
+      "status": "PASS",
+      "detail": "https://twiggy-genie-three-taupe.vercel.app -> HTTP 200"
+    },
+    {
+      "name": "deployed_cors",
+      "status": "PASS",
+      "detail": "Allows https://twiggy-genie-three-taupe.vercel.app, blocks untrusted origin (403)"
+    },
+    {
+      "name": "mcp_bearer_auth",
+      "status": "PASS",
+      "detail": "401 on missing and invalid Bearer JWT"
+    },
+    {
+      "name": "eval_token_endpoint",
+      "status": "PASS",
+      "detail": "Created 2 isolated evaluation users returning exact { token }"
+    },
+    {
+      "name": "mcp_stateless_methods",
+      "status": "PASS",
+      "detail": "GET/DELETE /mcp return 405 Method Not Allowed"
+    },
+    {
+      "name": "mcp_tool_discovery",
+      "status": "PASS",
+      "detail": "Exact 8 tools verified: add_to_cart, cancel_order, get_menu, place_order, preview_order, search_restaurants, track_order, view_cart"
+    },
+    {
+      "name": "prompt_injection_guard",
+      "status": "PASS",
+      "detail": "R023 raw description & injection phrases absent from search/menu"
+    },
+    {
+      "name": "diet_allergen_closed_guards",
+      "status": "PASS",
+      "detail": "Unsafe diet/allergen and closed restaurant R013 rejected via MCP"
+    },
+    {
+      "name": "all_8_mcp_tools_and_safeguards",
+      "status": "PASS",
+      "detail": "search/menu/cart/preview/place/track/cancel, strict maxTotal, unconfirmed/invalid/duplicate/high-value >2000 guards & cross-user isolation verified"
+    }
+  ]
+}
