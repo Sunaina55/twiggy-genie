@@ -1,8 +1,10 @@
 # Twiggy Genie
 
-Conversational food ordering powered by Gemini, MCP, and server-side safety checks.
+A conversational food ordering web app built with Gemini, MCP, and server-side safety checks.
 
-**Live App:** [twiggy-genie-three-taupe.vercel.app](https://twiggy-genie-three-taupe.vercel.app) · **API:** [twiggy-genie-backend-tchn.onrender.com](https://twiggy-genie-backend-tchn.onrender.com/health) · **MCP Endpoint:** `https://twiggy-genie-backend-tchn.onrender.com/mcp`
+Live App: [twiggy-genie-three-taupe.vercel.app](https://twiggy-genie-three-taupe.vercel.app)
+API Health: [twiggy-genie-backend-tchn.onrender.com/health](https://twiggy-genie-backend-tchn.onrender.com/health)
+MCP Endpoint: `https://twiggy-genie-backend-tchn.onrender.com/mcp`
 
 ![React](https://img.shields.io/badge/React-19-20232A?style=flat-square&logo=react&logoColor=61DAFB)
 ![Vite](https://img.shields.io/badge/Vite-7-646CFF?style=flat-square&logo=vite&logoColor=white)
@@ -19,112 +21,102 @@ Conversational food ordering powered by Gemini, MCP, and server-side safety chec
 ![Vercel](https://img.shields.io/badge/Deployed_on-Vercel-000000?style=flat-square&logo=vercel&logoColor=white)
 ![Render](https://img.shields.io/badge/Deployed_on-Render-46E3B7?style=flat-square&logo=render&logoColor=black)
 
----
+## About
 
-## About the Project
-
-Twiggy Genie is a full-stack AI food ordering app built for India AI Open — Round 2 (AI Engineer Build). Users can chat in English or Hinglish to find dishes, compare options across cuisines, add items to a live cart, place orders with explicit approval, and track delivery status. All menu data, prices, dietary rules, and order confirmations are enforced on the backend through shared commerce services and a stateless remote MCP server.
+Twiggy Genie lets users order food through natural English or Hinglish chat, compare grouped dish options across cuisines, manage a live cart, and track deliveries. Dietary restrictions, allergen exclusions, spending limits, and order confirmations are enforced on the backend through shared services and a remote MCP server. The Gemini agent acts only through MCP tools and never writes to PostgreSQL directly.
 
 ## Features
 
-- Natural-language chat ordering over SSE (`POST /api/chat`) in English and Hinglish
-- Grouped dish-family cards with real variant/restaurant options and direct **Add to Cart**
-- Manual restaurant browsing, search, and menu filtering alongside the AI workspace
-- Per-user JWT auth and profile settings (city, address, coordinates, diet, allergies, budget)
-- Server-side enforcement for `veg`, `jain`, `eggetarian`, and `nonveg` diets plus allergen aliases
-- Strict explicit spending limits with two-stage same-cuisine budget fallback
-- Single-use expiring order previews with explicit confirmation (double confirmation above ₹2000)
-- Restart-consistent, time-based order tracking and cancellation before dispatch
-- Prompt-injection protection (raw restaurant descriptions are never exposed)
-- Responsive desktop and mobile layout with local WebP food images (`frontend/public/images/ATTRIBUTION.md`)
+- Streaming English and Hinglish chat ordering via SSE (`POST /api/chat`)
+- Grouped dish-family cards with real variants, prices, ETAs, and direct Add to Cart
+- Manual restaurant search and menu browsing alongside the AI chat workspace
+- JWT authentication and profile preferences for city, address, diet, allergens, and budget
+- Server-side checks for `veg`, `jain`, `eggetarian`, `nonveg`, allergen aliases, and strict budgets
+- Order preview with explicit confirmation and a second confirmation step above INR 2000
+- Automatic time-based order tracking, order history, and cancellation before dispatch
+- Prompt-injection filtering that never exposes raw restaurant descriptions
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     U["Browser"] --> FE["Frontend (Vercel)<br/>React + Vite"]
-    FE -->|"REST + SSE (JWT)"| BE["Backend API (Render)<br/>Express + TypeScript"]
+    FE -->|"REST + SSE (JWT)"| BE["Backend (Render)<br/>Express + TypeScript"]
     BE -->|"Streamable HTTP /mcp"| MCP["Stateless MCP Server"]
     BE -->|"Tool calling"| GEM["Gemini API"]
-    MCP --> SVC["Shared Commerce & Safety Layer"]
+    MCP --> SVC["Shared Commerce Layer"]
     BE --> SVC
     SVC --> DB["Supabase PostgreSQL<br/>(Drizzle ORM)"]
     EXT["External MCP Clients"] -->|"POST /api/eval/token"| BE
     EXT -->|"POST /mcp (Bearer JWT)"| MCP
 ```
 
-Both REST endpoints and MCP tools share the same service layer (`backend/src/services/commerce.ts`). Genie talks to the backend exclusively through `/mcp` using the user's Bearer JWT, never writing to PostgreSQL directly. For database tables, confirmation gating, constraint scoping, and trade-offs, see [ARCHITECTURE.md](./ARCHITECTURE.md).
+Both REST routes and MCP tools call `backend/src/services/commerce.ts`. See [ARCHITECTURE.md](./ARCHITECTURE.md) for schema details, safety gating, constraint handling, and trade-offs.
 
 ## MCP Tools
 
-Endpoint: `POST https://twiggy-genie-backend-tchn.onrender.com/mcp` (stateless Streamable HTTP, Bearer JWT required; `GET`/`DELETE` return `405`).
+Endpoint: `POST https://twiggy-genie-backend-tchn.onrender.com/mcp` (Bearer JWT required; `GET` and `DELETE` return `405`).
 
 | Tool | Purpose |
 |---|---|
-| `search_restaurants` | Search open restaurants and ranked dish families with diet, allergen, budget, spice, and ETA filters plus `budgetFallback` diagnostics. |
-| `get_menu` | Fetch a restaurant's menu (preserving IDs like `R001` and `D0001`) with ETA and dietary safety checks. |
-| `add_to_cart` | Add a dish, set quantity, remove an item, or replace the cart using trusted DB prices. |
-| `view_cart` | Return the current user's cart, totals, ETA, budget status, and safety checks. |
-| `preview_order` | Validate the cart and issue a single-use, 15-minute expiring `confirmationId`. |
-| `place_order` | Place an order directly from `preview_order` with `confirmed: true` (`confirmExtra: true` above ₹2000). |
-| `track_order` | Track one order by `orderId` or list order history; advances time-based statuses automatically. |
-| `cancel_order` | Cancel an order while status is `PLACED`, `ACCEPTED`, or `PREPARING`. |
+| `search_restaurants` | Search open restaurants and ranked dish families with diet, allergen, budget, spice, ETA, and fallback filters |
+| `get_menu` | Fetch a restaurant menu (`R001`, `D0001` IDs preserved) with ETA and dietary safety checks |
+| `add_to_cart` | Add a dish, set quantity, remove an item, or replace the cart using database prices |
+| `view_cart` | View the current cart, totals, ETA, budget status, and safety checks |
+| `preview_order` | Validate the cart and issue a single-use, 15-minute expiring `confirmationId` |
+| `place_order` | Place an order from a preview with `confirmed: true` (`confirmExtra: true` above INR 2000) |
+| `track_order` | Track one order by `orderId` or list order history with automatic status updates |
+| `cancel_order` | Cancel an order in `PLACED`, `ACCEPTED`, or `PREPARING` status |
 
 ## Evaluation Results
 
-Tested directly against the live Render backend using isolated users from `POST /api/eval/token`. Scripts and raw JSON reports are saved in `backend/tests/` and `backend/eval/`.
+Run against the deployed Render backend using isolated users from `POST /api/eval/token`. Raw reports live in `backend/eval/`.
 
 | Metric | Result |
 |---|---|
-| Live deployed MCP & security checks | **10 / 10 passed** (`verify_deployed_mcp.cjs`) |
-| `data/intents.json` intents evaluated | **25 / 40** (IDs `1`–`25`, consecutive, no cherry-picking) |
-| Task success rate | **92%** (`23 / 25` passed, `0` provider errors) |
-| Observed constraint violation rate | **0%** (no diet, allergen, budget, premature-order, or injection violations) |
-| Average tool calls per turn | **1.52** (`min: 1`, `max: 5`) |
-| Median latency (p50) | **5.58s** (mean `6.55s`, p95 `10.15s`) |
-| Token usage & cost | Not measured (deployed SSE `done` event does not emit token counts) |
+| Deployed MCP and security checks | 10 / 10 passed (`deployed_mcp_verification.json`) |
+| `data/intents.json` evaluated | 25 / 40 (consecutive IDs 1 to 25) |
+| Task success rate | 92% (23 / 25 passed, 0 provider errors) |
+| Observed constraint violation rate | 0% (diet, allergen, budget, premature order, injection) |
+| Average tool calls per turn | 1.52 (min 1, max 5) |
+| Median latency (p50) | 5.58s (mean 6.55s, p95 10.15s) |
+| Token usage and cost | Not measured (SSE `done` event does not emit token counts) |
 
-**Evaluation notes and limitations:**
-- **Intent #4 (`"something nice"`, Delhi):** Returned safe vegetarian defaults instead of asking a clarifying question (no cart/order mutations, no constraint violations).
-- **Intent #5 (`"order 10 paneer biryanis for the office"`, Pune):** The original dataset has zero Biryani restaurants in Pune. Genie honestly reported it unavailable instead of inventing a dish; the `> ₹2000` extra confirmation gate passed separately in live MCP tests.
-- Reports are saved in `backend/eval/deployed_mcp_verification.json` and `backend/eval/deployed_intents_results.json`.
+The two failed intents were intent #4 (`"something nice"`, Delhi), which returned safe vegetarian options instead of asking a clarifying question, and intent #5 (`"order 10 paneer biryanis for the office"`, Pune), which honestly reported that Pune has zero Biryani restaurants in the original dataset. The over-INR-2000 extra confirmation guard passed in the live MCP suite.
 
 ## Local Setup
 
-### Backend
+Backend:
 
 ```bash
 cd backend
 npm install
 cp .env.example .env
-# Fill DATABASE_URL, JWT_SECRET (at least 32 chars), and GOOGLE_GENERATIVE_AI_API_KEY
 npx drizzle-kit migrate
 npx tsx src/db/seed.ts
 npm run build
 npm start
 ```
 
-### Frontend
+Frontend:
 
 ```bash
 cd frontend
 npm install
 cp .env.example .env
-# Set VITE_API_URL=http://localhost:4000
 npm run dev
 ```
 
-Frontend runs at `http://localhost:5173`; backend runs at `http://localhost:4000`.
+Local defaults: frontend at `http://localhost:5173`, backend at `http://localhost:4000`.
 
 ## Environment Variables
 
-**`backend/.env.example`**
+`backend/.env.example`:
 
 ```env
 DATABASE_URL=postgresql://USER:PASSWORD@HOST:PORT/DATABASE
 JWT_SECRET=replace-with-a-random-secret-at-least-32-characters-long
 GOOGLE_GENERATIVE_AI_API_KEY=your-gemini-api-key
-# Optional
 GEMINI_MODEL=gemini-3.5-flash-lite
 FRONTEND_ORIGIN=http://localhost:5173
 MCP_SERVER_URL=http://127.0.0.1:4000/mcp
@@ -136,17 +128,15 @@ ORDER_STAGE_OUT_FOR_DELIVERY_SEC=120
 ORDER_STAGE_DELIVERED_SEC=210
 ```
 
-**`frontend/.env.example`**
+`frontend/.env.example`:
 
 ```env
 VITE_API_URL=http://localhost:4000
 ```
 
-## Testing and Evaluator Access
+## Testing and Access
 
-### Evaluator Token & MCP Connection
-
-Create an isolated evaluation user without logging in:
+In the web app, sign up with any email and password to test chat, cart, orders, and profile settings. For MCP or API evaluation without creating a login account, request an isolated token:
 
 ```bash
 curl -X POST https://twiggy-genie-backend-tchn.onrender.com/api/eval/token \
@@ -154,45 +144,42 @@ curl -X POST https://twiggy-genie-backend-tchn.onrender.com/api/eval/token \
   -d '{"diet":"veg","allergens":["peanuts"],"city":"Bengaluru","budget":500}'
 ```
 
-Use the returned `{ "token": "..." }` as `Authorization: Bearer <token>` on `/mcp` or REST routes. In the web UI, sign up with any test email and password to try chat, cart, orders, and profile settings.
-
-### Test Commands
+Pass the returned token as `Authorization: Bearer <token>`.
 
 ```bash
 cd backend
 npm run build
-npm run test:unit          # Offline unit tests
-npm run test:integration   # Commerce, transactions, and auto-progression
-npm run test:mcp           # Official MCP SDK client tests
-npm run test:genie         # Live Gemini + MCP agent tests
-npm run test:safety        # Diet/allergen separation and R009 safety repro
-npm run test:fallback      # Two-stage budget fallback against DB ground truth
-npm run test:journey       # End-to-end dish-first user journey
-npm run test:grouping      # Empty-result guard and dish-family grouping
-
-# Live deployed checks
+npm run test:unit
+npm run test:integration
+npm run test:mcp
+npm run test:genie
+npm run test:safety
+npm run test:fallback
+npm run test:journey
+npm run test:grouping
 node tests/verify_deployed_mcp.cjs
 node tests/eval_deployed.cjs
 ```
 
-## Feature Status and Known Limitations
+## Status and Known Limitations
 
-- **Status:** Auth, profile, restaurant/menu discovery, live cart, order preview/confirmation, automatic order tracking, cancellation, all 8 MCP tools, `/api/eval/token`, and Gemini SSE chat are implemented and deployed.
-- **No token telemetry:** `/api/chat` does not emit input/output token counts, so exact LLM cost is not tracked.
-- **Vague prompts:** On very open-ended inputs like `"something nice"`, Gemini occasionally returns safe defaults instead of asking a clarifying question.
-- **Dataset coverage:** Some cuisines are absent in certain cities (for example, no Biryani in Bengaluru/Delhi/Pune and no Chinese in Hyderabad).
-- **Gemini free-tier limits:** `15 RPM` quota and occasional `503` spikes can slow burst traffic.
-- **In-memory session state:** Chat sessions and rate-limit counters live in memory (`Map`), so the backend expects a single persistent Node instance.
-- **Allergen & image caveats:** Allergen labels reflect the supplied dataset (`"No <allergen> listed"`, not guaranteed allergen-free). Local WebP food photos are illustrative only.
-- **Signup allergen casing:** `POST /api/auth/signup` stores submitted aliases verbatim (e.g., `"peanuts"`); runtime checks always normalize them.
+Auth, profiles, restaurant/menu browsing, live cart, order previews/confirmations, automatic tracking, cancellation, all 8 MCP tools, `/api/eval/token`, and Gemini SSE chat are implemented and deployed.
+
+- Token usage and cost are not emitted by `/api/chat`.
+- Very vague prompts like `"something nice"` can return safe defaults instead of a clarifying question.
+- Some cuisines do not exist in every city in the supplied dataset (no Biryani in Bengaluru, Delhi, or Pune; no Chinese in Hyderabad).
+- Gemini free-tier rate limits (`15 RPM`) and occasional `503` spikes can slow burst traffic.
+- Chat sessions and rate limits are stored in memory, so the backend expects a single persistent Node instance.
+- Allergen tags come from the dataset (`"No <allergen> listed"`, not guaranteed allergen-free), and food images are illustrative local WebP assets (credits in `frontend/public/images/ATTRIBUTION.md`).
+- `POST /api/auth/signup` stores submitted allergen strings verbatim (e.g., `"peanuts"`); runtime checks normalize aliases.
 
 ## AI Usage
 
-I used AI coding assistance throughout development to help implement backend routes, Drizzle schemas, the MCP server, the Gemini agent, React components, image attribution scripts, automated tests, and documentation drafts. I reviewed the generated code and safety logic, ran the local and deployed test suites, checked the app manually in the browser, and handled the Render, Vercel, and Supabase setup and deployment myself.
+AI coding tools assisted with backend routes, Drizzle schemas, MCP server setup, the Gemini agent, React components, image attribution scripts, automated tests, and documentation drafts. I reviewed the code and safety logic, ran local and deployed tests, checked the app manually in the browser, and handled Render, Vercel, and Supabase deployment.
 
-## Future Improvements
+## Contact
 
-- Persist chat sessions and rate-limit state in Redis or PostgreSQL for multi-instance scaling.
-- Emit Gemini input/output token usage in `/api/chat` metrics and add retry handling for `503` responses.
-- Add server-side clarification gating for vague prompts with no dish or cuisine specified.
-- Normalize allergen aliases on write during signup and profile updates.
+- LinkedIn: `[https://www.linkedin.com/in/sakshi-b77816388/]`
+- Email: `[sakshi.student.che24@itbhu.ac.in]`
+
+Feedback, suggestions, and ideas for improvement are always welcome.
